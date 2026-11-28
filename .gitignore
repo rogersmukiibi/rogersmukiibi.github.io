@@ -3,6 +3,10 @@ vault/.obsidian/
 vault/drafts/
 vault/.trash/
 
+# Claude skills and settings
+.claude/
+vault/.claude/
+
 # Node modules (if you add any)
 node_modules/
 

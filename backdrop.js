@@ -119,7 +119,40 @@ class BlochBackdrop {
             .map((hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)));
         this.grey = this.dark ? this.muted.dark : this.muted.light;
         this.accent = null;
+        this.accentValue = null;
         this.lastAccent = -Infinity;
+        this.sprite = null;
+    }
+
+    // Every sphere's wireframe looks the same, so it's drawn once here and stamped onto the board
+    buildSprite() {
+        const cam = this.camera();
+        const ring = (point) => Array.from({ length: 32 }, (_, n) => BlochBackdrop.view(cam, point((n / 32) * Math.PI * 2)));
+        const curves = [ring((t) => [Math.cos(t), Math.sin(t), 0]), ring((t) => [Math.cos(t), 0, Math.sin(t)])];
+        const axes = [[1, 0, 0], [0, 1, 0], [0, 0, 1]].map((axis) => BlochBackdrop.view(cam, axis));
+        const r = this.radius;
+        const half = Math.ceil(r + 2);
+        const sprite = document.createElement('canvas');
+        sprite.width = sprite.height = Math.ceil(half * 2 * this.dpr);
+        const ctx = sprite.getContext('2d');
+        ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+        ctx.strokeStyle = this.guide;
+        ctx.lineWidth = 1;
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.beginPath();
+        ctx.arc(half, half, r, 0, Math.PI * 2);
+        for (const curve of curves) {
+            ctx.moveTo(half + curve[0][0] * r, half + curve[0][1] * r);
+            for (const point of curve) ctx.lineTo(half + point[0] * r, half + point[1] * r);
+            ctx.closePath();
+        }
+        for (const [ax, ay] of axes) {
+            ctx.moveTo(half - ax * r, half - ay * r);
+            ctx.lineTo(half + ax * r, half + ay * r);
+        }
+        ctx.stroke();
+        this.sprite = { canvas: sprite, half };
     }
 
     // The drive: every state is centred on this polar angle, which dwells on |0⟩, the equator,
@@ -159,14 +192,20 @@ class BlochBackdrop {
         this.accent = this.accent ? this.accent.map((c, i) => c + (target[i] - c) * 0.04) : target.slice();
         if (publish) {
             const [r, g, b] = this.accent.map(Math.round);
-            document.documentElement.style.setProperty('--accent', `rgb(${r}, ${g}, ${b})`);
+            const value = `rgb(${r}, ${g}, ${b})`;
+            // Setting it restyles the page, so only do that when the colour has actually moved
+            if (value !== this.accentValue) {
+                this.accentValue = value;
+                document.documentElement.style.setProperty('--accent', value);
+            }
         }
     }
 
     layout() {
         const width = window.innerWidth;
         const height = window.innerHeight;
-        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        // Thin lines look the same above 1.5x, and the canvas has far fewer pixels to fill
+        const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
         this.width = width;
         this.height = height;
         this.dpr = dpr;
@@ -197,10 +236,13 @@ class BlochBackdrop {
                     wobble: 0.25 + r(5) * 0.4,
                     wobblePhase: r(6) * Math.PI * 2,
                     decoherePhase: r(7) * Math.PI * 2,
+                    trail: null,
+                    trailTick: 0,
                     pair: null
                 });
             }
         }
+        this.sprite = null;
         this.pairs = [];
         this.pointerPath = [];
         this.renderNow();
@@ -498,14 +540,8 @@ class BlochBackdrop {
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
 
-        // The small spheres share one camera, so their wireframe is projected once per frame
         this.cam = this.camera();
-        const ring = (point) => Array.from({ length: 32 }, (_, n) => BlochBackdrop.view(this.cam, point((n / 32) * Math.PI * 2)));
-        this.wire = {
-            equator: ring((t) => [Math.cos(t), Math.sin(t), 0]),
-            meridian: ring((t) => [Math.cos(t), 0, Math.sin(t)]),
-            axes: [[1, 0, 0], [0, 1, 0], [0, 0, 1]].map((axis) => BlochBackdrop.view(this.cam, axis))
-        };
+        if (!this.sprite) this.buildSprite();
         const scene = animated
             ? { measurements: this.measurements(time), waves: this.waves }
             : { measurements: [], waves: [] };
@@ -542,6 +578,7 @@ class BlochBackdrop {
         const p = this.pointer;
         // Each qubit votes for its colour, weighted by how pure its state is
         const votes = [0, 0, 0];
+        const tips = [];
         for (const sphere of this.spheres) {
             let pull = { strength: 0, direction: [0, 0, 1] };
             if (animated && p.presence > 0.01) {
@@ -555,10 +592,55 @@ class BlochBackdrop {
                     pull = { strength, direction: d.map((c) => c / n) };
                 }
             }
-            this.drawSphere(ctx, sphere, time, scene, pull, animated, votes);
+            tips.push(this.drawSphere(ctx, sphere, time, scene, pull, animated, votes));
         }
         this.votes = votes;
+
+        // The spheres never overlap, so every state arrow can go in one stroke, then the points on top
+        ctx.globalAlpha = 0.85;
+        ctx.strokeStyle = this.ink;
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        for (const tip of tips) {
+            ctx.moveTo(tip.x, tip.y);
+            ctx.lineTo(tip.tipX, tip.tipY);
+        }
+        ctx.stroke();
         ctx.globalAlpha = 1;
+        for (const tip of tips) {
+            ctx.fillStyle = tip.color;
+            ctx.beginPath();
+            ctx.arc(tip.tipX, tip.tipY, tip.dot, 0, Math.PI * 2);
+            ctx.fill();
+        }
+
+        // The measured result, briefly, beside the sphere
+        ctx.fillStyle = this.ink;
+        for (const tip of tips) {
+            if (tip.measured <= 0.05) continue;
+            ctx.globalAlpha = tip.measured * 0.9;
+            ctx.fillText(tip.bit > 0 ? '0' : '1', tip.x + tip.r + 7, tip.y - tip.r + 2);
+        }
+        ctx.globalAlpha = 1;
+    }
+
+    // The trail's points, one every trailGap seconds on a shared clock: trail[i] is the state at
+    // (trailTick - i) * trailGap. They're kept between frames and only the newest is worked out,
+    // since the qubit's past doesn't change. One extra point lets the tail end between two of them.
+    trailOf(sphere, time, scene, pull) {
+        const keep = this.trailSteps + 1;
+        const tick = Math.floor(time / this.trailGap);
+        let trail = sphere.trail;
+        if (!trail || tick < sphere.trailTick || tick - sphere.trailTick >= keep) {
+            trail = sphere.trail = [];
+            sphere.trailTick = tick - keep;
+        }
+        while (sphere.trailTick < tick) {
+            sphere.trailTick++;
+            trail.unshift(this.vectorAt(sphere, sphere.trailTick * this.trailGap, scene, pull).v);
+        }
+        trail.length = Math.min(trail.length, keep);
+        return trail;
     }
 
     drawSphere(ctx, sphere, time, scene, pull, animated, votes) {
@@ -570,62 +652,49 @@ class BlochBackdrop {
         const r = this.radius * (1 + pull.strength * 0.25 + state.flash * 0.12);
         const { x, y } = sphere;
 
-        // Guide lines, as in QubitBoard's Bloch display, kept monochrome
-        ctx.globalAlpha = 0.45 + glow;
-        ctx.strokeStyle = this.guide;
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.arc(x, y, r, 0, Math.PI * 2);
-        for (const curve of [this.wire.equator, this.wire.meridian]) {
-            ctx.moveTo(x + curve[0][0] * r, y + curve[0][1] * r);
-            for (const point of curve) ctx.lineTo(x + point[0] * r, y + point[1] * r);
-            ctx.closePath();
-        }
-        for (const [ax, ay] of this.wire.axes) {
-            ctx.moveTo(x - ax * r, y - ay * r);
-            ctx.lineTo(x + ax * r, y + ay * r);
-        }
-        ctx.stroke();
+        // Guide lines, as in QubitBoard's Bloch display, kept monochrome: the prebuilt wireframe,
+        // scaled up when the cursor or a measurement makes the sphere swell
+        const { canvas: sprite, half } = this.sprite;
+        const size = half * 2 * (r / this.radius);
+        ctx.globalAlpha = Math.min(1, 0.45 + glow);
+        ctx.drawImage(sprite, x - size / 2, y - size / 2, size, size);
 
         // Short trail behind the moving point, in the point's colour
+        // It always reaches back the same time, so it slides smoothly rather than stepping each sample
         if (animated) {
-            let previous = this.project(sphere, r, state.v);
             ctx.lineWidth = 2;
             ctx.strokeStyle = color;
-            for (let k = 1; k <= this.trailSteps; k++) {
-                const past = this.vectorAt(sphere, time - k * this.trailGap, scene, pull);
-                const point = this.project(sphere, r, past.v);
-                ctx.globalAlpha = (1 - k / (this.trailSteps + 1)) * 0.6;
+            const trail = this.trailOf(sphere, time, scene, pull);
+            const span = this.trailSteps * this.trailGap;
+            let previous = state.v;
+            let previousAge = 0;
+            for (let i = 0; i < trail.length; i++) {
+                let v = trail[i];
+                let age = time - (sphere.trailTick - i) * this.trailGap;
+                const last = age >= span;
+                if (last) {
+                    const f = (span - previousAge) / ((age - previousAge) || 1);
+                    v = v.map((c, n) => previous[n] + (c - previous[n]) * f);
+                    age = span;
+                }
+                const from = this.project(sphere, r, previous);
+                const to = this.project(sphere, r, v);
+                ctx.globalAlpha = (1 - age / this.trailGap / (this.trailSteps + 1)) * 0.6;
                 ctx.beginPath();
-                ctx.moveTo(previous[0], previous[1]);
-                ctx.lineTo(point[0], point[1]);
+                ctx.moveTo(from[0], from[1]);
+                ctx.lineTo(to[0], to[1]);
                 ctx.stroke();
-                previous = point;
+                if (last) break;
+                previous = v;
+                previousAge = age;
             }
         }
 
-        // State arrow and the coloured moving point; the point shrinks as the state becomes mixed
+        // The state arrow and its coloured point are drawn for all spheres at once, in render();
+        // the point shrinks as the state becomes mixed
         const [tipX, tipY] = this.project(sphere, r, state.v);
-        ctx.globalAlpha = 0.85;
-        ctx.strokeStyle = this.ink;
-        ctx.lineWidth = 1.5;
-        ctx.beginPath();
-        ctx.moveTo(x, y);
-        ctx.lineTo(tipX, tipY);
-        ctx.stroke();
         const dot = 3.6 * (0.55 + 0.45 * state.length) * (1 + pull.strength * 0.4);
-        ctx.globalAlpha = 1;
-        ctx.fillStyle = color;
-        ctx.beginPath();
-        ctx.arc(tipX, tipY, dot, 0, Math.PI * 2);
-        ctx.fill();
-
-        // The measured result, briefly, beside the sphere
-        if (state.measured > 0.05) {
-            ctx.globalAlpha = state.measured * 0.9;
-            ctx.fillStyle = this.ink;
-            ctx.fillText(state.bit > 0 ? '0' : '1', x + r + 7, y - r + 2);
-        }
+        return { x, y, r, tipX, tipY, dot, color, measured: state.measured, bit: state.bit };
     }
 }
 
