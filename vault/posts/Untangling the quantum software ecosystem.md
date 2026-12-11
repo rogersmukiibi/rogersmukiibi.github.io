@@ -53,8 +53,8 @@ One opinion before I close: all quantum languages should be expected to import a
 ---
 **Title**: Untangling the quantum software ecosystem
 **Subtitle**: Getting into quantum computing is already scary, but once you conjure up the courage and start, it gets scarier.
-**Tags**: #blog #quantum #qubitboard
+**Tags**: #learning #quantum #qubitboard
 **Date**: 2026-12-11
-**Type**: blog
+**Type**: learning
 **Status**: post
 ---
