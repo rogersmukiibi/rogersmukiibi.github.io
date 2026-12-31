@@ -537,7 +537,7 @@ class BlogManager {
     
     async loadPosts() {
         try {
-            const response = await fetch('vault/scripts/posts.json');
+            const response = await fetch('posts/posts.json');
             if (!response.ok) throw new Error('Could not load posts');
             const allPosts = await response.json();
 
@@ -557,7 +557,7 @@ class BlogManager {
     
     async loadMarkdownContent(postId) {
         try {
-            const response = await fetch(`vault/posts/${postId}.md`);
+            const response = await fetch(`posts/${postId}.md`);
             if (!response.ok) {
                 throw new Error('Post not found');
             }
